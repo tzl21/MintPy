@@ -24,7 +24,7 @@ from mintpy.objects.stackDict import geometryDict, ifgramDict, ifgramStackDict
 from mintpy.utils import ptime, readfile, utils as ut
 
 #################################################################
-PROCESSOR_LIST = ['isce', 'aria', 'hyp3', 'gmtsar', 'snap', 'gamma', 'roipac', 'cosicorr', 'nisar']
+PROCESSOR_LIST = ['isce', 'aria', 'hyp3', 'gmtsar', 'snap', 'gamma', 'roipac', 'cosicorr', 'nisar', 'isce3']
 
 # primary observation dataset names
 OBS_DSET_NAMES = ['unwrapPhase', 'rangeOffset', 'azimuthOffset']
@@ -419,14 +419,15 @@ def read_inps_dict2ifgram_stack_dict_object(iDict, ds_name2template_key):
                     print(f'WARNING: {dsName:>18} file missing for pair {date6s}')
 
         # initiate ifgramDict object
-        ifgramObj = ifgramDict(datasetDict=ifgramPathDict)
+        ifgramObj = ifgramDict(datasetDict=ifgramPathDict, processor=iDict['processor'])
 
         # update pairsDict object
         date8s = ptime.yyyymmdd(date6s)
         pairsDict[tuple(date8s)] = ifgramObj
 
     if len(pairsDict) > 0:
-        stackObj = ifgramStackDict(pairsDict=pairsDict, dsName0=dsName0)
+        stackObj = ifgramStackDict(pairsDict=pairsDict, dsName0=dsName0,
+                                   processor=iDict['processor'])
     else:
         stackObj = None
     return stackObj
@@ -449,7 +450,7 @@ def read_inps_dict2geometry_dict_object(iDict, dset_name2template_key):
         # for processors with lookup table in geo-coordinates, remove latitude/longitude
         dset_name2template_key.pop('latitude')
         dset_name2template_key.pop('longitude')
-    elif iDict['processor'] in ['aria', 'gmtsar', 'hyp3', 'snap', 'cosicorr']:
+    elif iDict['processor'] in ['aria', 'gmtsar', 'hyp3', 'snap', 'cosicorr', 'isce3']:
         # for processors with geocoded products support only, do nothing for now.
         # check again when adding products support in radar-coordiantes
         pass
@@ -596,6 +597,59 @@ def run_or_skip(outFile, inObj, box, updateMode=True, xstep=1, ystep=1, geom_obj
     return flag
 
 
+# merged-geometry outputs written by prep_isce3, keyed by the mintpy.load.*
+# template option they populate when that option is left at auto
+ISCE3_MERGED_GEOM_FILES = {
+    'mintpy.load.demFile'       : 'height.tif',
+    'mintpy.load.incAngleFile'  : 'incidenceAngle.tif',
+    'mintpy.load.azAngleFile'   : 'azimuthAngle.tif',
+    'mintpy.load.shadowMaskFile': 'layover_shadow_mask.tif',
+    'mintpy.load.waterMaskFile' : 'waterMask.tif',
+}
+
+
+def _is_auto_option(value):
+    """True when a template option was left for automatic discovery."""
+    if value is None or value is False:
+        return True
+    return str(value).strip().lower() in ['auto', 'none', 'no', '']
+
+
+def _snapshot_isce3_merged_geometry(iDict, out_dir):
+    """Record mtimes of auto-wired merged geometry candidates before prep."""
+    mtimes = {}
+    for key, filename in ISCE3_MERGED_GEOM_FILES.items():
+        if not _is_auto_option(iDict.get(key, 'auto')):
+            continue
+        path = os.path.abspath(os.path.join(out_dir, filename))
+        mtimes[key] = os.path.getmtime(path) if os.path.isfile(path) else None
+    return mtimes
+
+
+def _auto_wire_isce3_merged_geometry(iDict, out_dir, pre_mtimes):
+    """Point auto mintpy.load.* geometry keys at merged files from prep_isce3.
+
+    Explicitly configured paths are left untouched.  Missing files and files not
+    refreshed by this prep_isce3 run (stale leftovers) are skipped, so the
+    normal "no geometry files found" diagnostics still apply downstream.
+    """
+    for key, filename in ISCE3_MERGED_GEOM_FILES.items():
+        if not _is_auto_option(iDict.get(key, 'auto')):
+            continue
+        path = os.path.abspath(os.path.join(out_dir, filename))
+        if not os.path.isfile(path):
+            continue
+        old_mtime = pre_mtimes.get(key)
+        if old_mtime is not None and os.path.getmtime(path) <= old_mtime:
+            print(f'WARNING: merged geometry {filename} was not refreshed by '
+                  f'prep_isce3; leaving {key} = auto instead of reading stale '
+                  f'{path}')
+            continue
+        iDict[key] = path
+        print(f'{key} = {path}')
+    return iDict
+
+
 def prepare_metadata(iDict):
     """Prepare metadata via prep_{processor}.py scripts."""
     processor = iDict['processor']
@@ -676,6 +730,68 @@ def prepare_metadata(iDict):
         except Exception as e:
             warnings.warn(f'{script_name} failed ({type(e).__name__}: {e}). '
                           'Assuming its result exists and continue...')
+
+    elif processor == 'isce3':
+
+        meta_files = sorted(glob.glob(iDict['mintpy.load.metaFile'])) if iDict.get('mintpy.load.metaFile') else []
+        meta_file = meta_files[0] if meta_files else 'auto'
+
+        baseline_dir = iDict.get('mintpy.load.baselineDir', None)
+
+        # Geometry source directory (contains burst subdirs with HDF5)
+        geom_src_dir = iDict.get('mintpy.load.geomSrcDir', None)
+        if geom_src_dir is None or str(geom_src_dir).lower() in ['auto', 'none', 'no', '']:
+            dem_path = iDict.get('mintpy.load.demFile', '')
+            if dem_path and str(dem_path).lower() not in ['auto', 'none', 'no', '']:
+                geom_src_dir = os.path.dirname(dem_path)
+            else:
+                raise ValueError('mintpy.load.geomSrcDir is required for processor=isce3, '
+                                 'e.g. ../../t124*/20210104/')
+        # NOTE: keep glob patterns (e.g. "../CSLC/t124*/20240611/") as-is,
+        # prep_isce3.py expands them to support multiple burst directories.
+        geom_src_dir = os.path.abspath(geom_src_dir)
+
+        # Output directory for merged geometry (same as demFile's directory)
+        dem_file = iDict.get('mintpy.load.demFile', '')
+        if dem_file and dem_file.lower() != 'auto':
+            out_dir = os.path.dirname(os.path.abspath(dem_file))
+        else:
+            first_match = (sorted(glob.glob(geom_src_dir)) or [geom_src_dir])[0]
+            out_dir = os.path.join(os.path.dirname(first_match), 'merged_geom')
+
+        # observations (same tolerant value handling as the isce processor branch)
+        obs_keys = ['mintpy.load.unwFile', 'mintpy.load.corFile', 'mintpy.load.connCompFile']
+        obs_paths = [iDict[key] for key in obs_keys
+                     if iDict.get(key, 'auto') not in ['auto', 'None', 'no', None, False]]
+        obs_paths = [x for x in obs_paths if glob.glob(str(x))]
+        if not obs_paths:
+            obs_patterns = [iDict.get(key, 'auto') for key in obs_keys]
+            print('WARNING: no observation files matched mintpy.load.unwFile/'
+                  f'corFile/connCompFile (patterns: {obs_patterns}); prep_isce3 has '
+                  'no reference interferogram and will merge geometry at full '
+                  'resolution (ALOOKS=RLOOKS=1). Run slc2ifg first or set '
+                  'mintpy.load.unwFile.')
+
+        # snapshot existing merged-geometry files before prep so that the
+        # auto-wiring below can skip stale files this run did not refresh
+        geom_pre_mtimes = _snapshot_isce3_merged_geometry(iDict, out_dir)
+
+        iargs = ['-m', meta_file, '-g', geom_src_dir, '--out-dir', out_dir]
+        if baseline_dir:
+            iargs += ['-b', baseline_dir]
+        if obs_paths:
+            iargs += ['-f'] + obs_paths
+        if not iDict.get('updateMode', True):
+            iargs.append('--force')
+
+        ut.print_command_line(script_name, iargs)
+        try:
+            prep_module.main(iargs)
+        except Exception as e:
+            warnings.warn(f'{script_name} failed ({type(e).__name__}: {e}). '
+                          'Assuming its result exists and continue...')
+        else:
+            _auto_wire_isce3_merged_geometry(iDict, out_dir, geom_pre_mtimes)
 
     elif processor == 'isce':
         from mintpy.utils import isce_utils, s1_utils
