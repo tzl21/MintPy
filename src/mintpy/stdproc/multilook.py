@@ -11,9 +11,11 @@ pipeline — single merged implementation:
 - :func:`multilook_data`  — pure-numpy multilooking of an in-memory array
   (2D/3D, real or complex; used by ``mintpy/multilook.py`` and 8+ modules).
 - :func:`multilook_tif`   — file-level multilooking of a GDAL-readable
-  raster (mean/median/nearest, nodata/complex support, GeoTIFF/ENVI output,
-  idempotent).  Merged from insarflow.slc2ifg (2026); ``multilook_gdal``
-  was removed — this is the single file-level implementation.
+  raster — GeoTIFF, ENVI, or the lazy bbox-windowed full-res VRT written by
+  ``generate_ifgram`` (mean/median/nearest, nodata/complex support,
+  GeoTIFF/ENVI output, idempotent).  Merged from insarflow.slc2ifg (2026);
+  ``multilook_gdal`` was removed — this is the single file-level
+  implementation.
 - CLI / batch driver — single-file, directory-pattern batch (thread
   parallel), and geometry-file (``.full``) multilooking with canonical
   ``output_dir/{date1}_{date2}/{variant}.int[.tif]`` naming (see
@@ -185,7 +187,8 @@ def multilook_tif(input_tif, output_tif=None, lks_y=1, lks_x=1, method='mean',
     Parameters
     ----------
     input_tif  : str
-        Path to input file.
+        Path to input file: a GeoTIFF/ENVI raster, or the lazy full-res VRT
+        from ``generate_ifgram`` (opened and read on the fly via GDAL).
     output_tif : str, optional
         Path to output file (if None, auto-generate as ``multilooked_*``).
     lks_y      : int
@@ -255,10 +258,10 @@ def multilook_tif(input_tif, output_tif=None, lks_y=1, lks_x=1, method='mean',
                 f"but got '{input_ext}'. Processing will continue but may fail."
             )
     elif processor == 'isce3':
-        expected_exts = ['.tif', '.tiff', '.h5', '.hdf5']
+        expected_exts = ['.tif', '.tiff', '.vrt', '.h5', '.hdf5']
         if input_ext not in expected_exts:
             logger.warning(
-                f"Processor 'isce3' expects GeoTIFF or HDF5 files (extensions {expected_exts}), "
+                f"Processor 'isce3' expects GeoTIFF, VRT or HDF5 files (extensions {expected_exts}), "
                 f"but got '{input_ext}'. Processing will continue but may fail."
             )
 

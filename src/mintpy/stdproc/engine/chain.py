@@ -88,11 +88,13 @@ class Stage:
 # ------------------------------------------------------------------------
 DEFAULT_CHAIN: List[Stage] = [
     Stage('crop_slc', scope='source', optional=True,
-          desc='Crop SLC to a geographic bbox (requires slc2ifg.bbox)'),
+          desc='Materialise cropped SLCs under work/cropped_slc (opt-in; '
+               'requires slc2ifg.bbox; default is a read-time bbox crop)'),
     Stage('ifgram_list', scope='plan', core=True,
           desc='Generate date pair list (eager; runs before graph building)'),
     Stage('generate_ifgram', scope='per_burst', core=True,
-          desc='Generate fullres interferograms per burst (dolphin)'),
+          desc='Generate lazy fullres VRT interferograms per burst '
+               '(windowed to slc2ifg.bbox; no fullres .int.tif written)'),
     Stage('complex_coh', scope='per_burst', optional=True,
           desc='Complex coherence per burst (fullres only; not consumed downstream)'),
     Stage('stitch', scope='stitch',
