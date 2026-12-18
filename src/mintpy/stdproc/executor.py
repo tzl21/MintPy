@@ -77,7 +77,7 @@ def get_executor(cfg: dict) -> Slc2ifgExecutor:
 # ------------------------------------------------------------------------
 # BasicExecutor — pure-MintPy sequential + joblib-parallel execution
 # ------------------------------------------------------------------------
-#: Default chain (identical stage set/order to the insarflow engine).
+#: Default chain (identical stage set/order to the slc2ifg engine).
 BASIC_CHAIN = [
     'crop_slc',      # optional (requires slc2ifg.bbox)
     'ifgram_list',   # eager planning stage (runs first, no pair parallelism)
@@ -148,7 +148,7 @@ def _read_pairs(pair_file: Path) -> List[Tuple[str, str]]:
 class BasicExecutor(Slc2ifgExecutor):
     """Sequential chain + MintPy joblib parallelism over date pairs.
 
-    Calls the identical slc2ifg module functions used by the insarflow
+    Calls the identical slc2ifg module functions used by the slc2ifg
     engine tools, so products match the engine byte-for-byte for the same
     parameters.  All stages are idempotent (skip when output exists).
 
@@ -491,7 +491,7 @@ class BasicExecutor(Slc2ifgExecutor):
         logger.info("slc2ifg basic pipeline finished")
 
     # ------------------------------------------------------------------
-    # stage workers (identical function calls as the insarflow engine)
+    # stage workers (identical function calls as the slc2ifg engine)
     # ------------------------------------------------------------------
     def _map_pairs(self, tasks, worker, n_workers, desc=''):
         """Parallel map over date pairs via MintPy's joblib helper."""
@@ -825,10 +825,10 @@ class BasicExecutor(Slc2ifgExecutor):
 
 
 # ------------------------------------------------------------------------
-# EngineExecutor — optional insarflow backend (lazy import)
+# EngineExecutor — optional engine backend (lazy import)
 # ------------------------------------------------------------------------
 class EngineExecutor(Slc2ifgExecutor):
-    """Delegate the run to the insarflow engine (Dask, GPU, tiling)."""
+    """Delegate the run to the slc2ifg engine (Dask, GPU, tiling)."""
 
     def run(self, cfg: dict) -> None:
         # The engine reads the same MintPy-style flat config from a FILE.

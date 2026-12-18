@@ -1,6 +1,6 @@
-# insarflow.slc2ifg — Core InSAR Processing Workflow
+# slc2ifg — Core InSAR Processing Workflow
 
-`insarflow.slc2ifg` provides the interferogram generation pipeline steps:
+`mintpy.slc2ifg` provides the interferogram generation pipeline steps:
 cropping, pair selection, interferogram generation (VRT + materialisation),
 multilooking, filtering (Goldstein / long-wavelength), coherence
 (complex + phase-sigma), stitching and phase unwrapping (SNAPHU).
@@ -13,7 +13,7 @@ Dask tasks with CPU/GPU kernels and tiling.
 ## Fixed product structure
 
 SLCs and interferogram products follow a fixed naming scheme (see
-`insarflow.slc2ifg.utils.naming`):
+`mintpy.slc2ifg.utils.naming`):
 
 ```
 slc_dir/yyyymmdd.slc                       (isce2)
