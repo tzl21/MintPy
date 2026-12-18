@@ -590,6 +590,40 @@ def test_get_burst_ids_from_geom_dirs(tmp_path):
             't124_264304_iw2', 't124_264305_iw2']
 
 
+def test_prep_isce3_warns_without_ref_interferogram(tmp_path, monkeypatch, capsys):
+    """No observation files -> geometry merges at full-res union extent (1/1 looks)."""
+    import types
+
+    from mintpy import prep_isce3 as prep_module
+
+    captured = {}
+
+    def fake_prepare_geom(**kwargs):
+        captured.update(kwargs)
+        return kwargs['metadata']
+
+    monkeypatch.setattr(prep_module, 'prepare_geometry_isce3', fake_prepare_geom)
+    monkeypatch.setattr(isce3_utils, 'extract_isce3_metadata',
+                        lambda *args, **kwargs: {'PROCESSOR': 'isce3'})
+
+    inps = types.SimpleNamespace(
+        meta_file=str(tmp_path / 'burst.xml'),
+        geom_dir=str(tmp_path / 'geom'),
+        out_dir=str(tmp_path / 'out'),
+        geom_files=isce3_utils.GEOMETRY_FILENAMES,
+        update_mode=False,
+        obs_files=None,
+        baseline_dir='auto',
+        geom_dirs=None,
+    )
+    prep_module.prep_isce3(inps)
+    out = capsys.readouterr().out
+
+    assert 'WARNING: no reference interferogram found for the target grid' in out
+    assert 'ALOOKS=RLOOKS=1' in out
+    assert captured['ref_int_file'] is None
+
+
 def test_prep_isce3_computes_cslc_baselines(tmp_path, monkeypatch):
     import types
 

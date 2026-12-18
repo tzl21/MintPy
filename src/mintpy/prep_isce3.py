@@ -307,6 +307,12 @@ def prep_isce3(inps):
             int_atr = readfile.read_attribute(ref_int)
             print(f"Target shape from interferogram: ({int_atr['LENGTH']}, {int_atr['WIDTH']})")
 
+    if ref_int is None and inps.geom_dir:
+        print('WARNING: no reference interferogram found for the target grid; '
+              'merging geometry at full-resolution union extent with '
+              'ALOOKS=RLOOKS=1. Provide observation files or run slc2ifg first '
+              'to define the target grid.')
+
     # prepare the geometry (updates metadata with LENGTH/WIDTH)
     if inps.geom_dir:
         metadata = prepare_geometry_isce3(
