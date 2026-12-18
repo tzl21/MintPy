@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 ############################################################
-# Program is part of MintPy / slc2ifg (moved from insarflow)  #
+# Program is part of MintPy / slc2ifg  #
 # Copyright (c) 2026, Zhenli Tang, Zhang Yunjun            #
 # Author: Zhenli Tang, 2026                                #
 ############################################################

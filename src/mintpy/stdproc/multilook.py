@@ -13,7 +13,7 @@ pipeline — single merged implementation:
 - :func:`multilook_tif`   — file-level multilooking of a GDAL-readable
   raster — GeoTIFF, ENVI, or the lazy bbox-windowed full-res VRT written by
   ``generate_ifgram`` (mean/median/nearest, nodata/complex support,
-  GeoTIFF/ENVI output, idempotent).  Merged from insarflow.slc2ifg (2026);
+  GeoTIFF/ENVI output, idempotent);
   ``multilook_gdal`` was removed — this is the single file-level
   implementation.
 - CLI / batch driver — single-file, directory-pattern batch (thread
@@ -434,7 +434,7 @@ def multilook_tif(input_tif, output_tif=None, lks_y=1, lks_x=1, method='mean',
 
 
 # ------------------------------------------------------------------------
-# CLI / batch driver (merged from insarflow.slc2ifg, 2026)
+# CLI / batch driver
 # ------------------------------------------------------------------------
 def get_file_info(input_tif):
     """Get detailed file information for debugging"""

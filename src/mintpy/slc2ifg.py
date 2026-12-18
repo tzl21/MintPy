@@ -14,12 +14,12 @@ a directory of SLC images, as a pre-processing step before MintPy's
 
 - **basic** (default, no extra install): sequential chain with MintPy's own
   joblib parallelism over date pairs (``mintpy.compute.numWorker``);
-- **insarflow engine** (``pip install mintpy[engine]``): Dask-scheduled
+- **slc2ifg engine** (``pip install mintpy[engine]``): Dask-scheduled
   CPU/GPU execution with tiling and artifact management.
 
 The backend is selected by ``slc2ifg.engine = none | insarflow |
 auto`` in the config.  With ``auto`` (default) the engine is used when the
-``insarflow`` package is importable, otherwise the basic executor runs the
+engine backend is available (dask importable), otherwise the basic executor runs the
 full pipeline — MintPy can always complete the slc2ifg workflow.
 
 Configuration is MintPy-style (flat ``key = value``, no section header),
