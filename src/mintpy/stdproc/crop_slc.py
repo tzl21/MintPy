@@ -323,12 +323,28 @@ def crop_geocoded(src, out_file, wsen, subdataset=None, buffer=0.0,
             data = h5[subdataset][row0:row1, col0:col1]
         sub_x = win_info['x_coords'][col0:col1]
         sub_y = win_info['y_coords'][row0:row1]
-        x_res = abs(sub_x[1] - sub_x[0]) if len(sub_x) > 1 else 1.0
-        y_res = abs(sub_y[1] - sub_y[0]) if len(sub_y) > 1 else 1.0
-        y_step = y_res if win_info['y_descending'] else -y_res
+        # Use signed pixel steps so the geotransform orientation matches the
+        # coordinate arrays: descending y -> north-up (negative Y_STEP),
+        # ascending y -> south-up (positive Y_STEP).  X_FIRST/Y_FIRST are the
+        # outer pixel *corners* (GDAL/CF convention), not the first pixel
+        # centre, so the crop grid matches the CF/NETCDF source geotransform
+        # and a windowed VRT of the same pixel window.
+        if len(sub_x) > 1:
+            x_step = float(sub_x[1] - sub_x[0])
+        elif len(win_info['x_coords']) > 1:
+            x_step = float(win_info['x_coords'][1] - win_info['x_coords'][0])
+        else:
+            x_step = 1.0
+        if len(sub_y) > 1:
+            y_step = float(sub_y[1] - sub_y[0])
+        elif len(win_info['y_coords']) > 1:
+            y_step = float(win_info['y_coords'][1] - win_info['y_coords'][0])
+        else:
+            y_step = 1.0
         meta = {
-            'X_FIRST': float(sub_x[0]), 'Y_FIRST': float(sub_y[0]),
-            'X_STEP': x_res, 'Y_STEP': y_step,
+            'X_FIRST': float(sub_x[0]) - 0.5 * x_step,
+            'Y_FIRST': float(sub_y[0]) - 0.5 * y_step,
+            'X_STEP': x_step, 'Y_STEP': y_step,
         }
         epsg = win_info.get('epsg')
         if epsg:
