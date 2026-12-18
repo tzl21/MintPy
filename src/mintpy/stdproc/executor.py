@@ -151,6 +151,11 @@ class BasicExecutor(Slc2ifgExecutor):
     Calls the identical slc2ifg module functions used by the insarflow
     engine tools, so products match the engine byte-for-byte for the same
     parameters.  All stages are idempotent (skip when output exists).
+
+    Like the engine, the single-burst full-resolution product is the lazy,
+    bbox-windowed ``fullres.int.vrt`` (no ``fullres.int.tif`` is written); in
+    multi-burst mode the per-burst VRTs feed ``stitch``, which writes the
+    materialised ``stitched/{date_pair}/fullres.int.tif``.
     """
 
     def __init__(self):
@@ -208,6 +213,26 @@ class BasicExecutor(Slc2ifgExecutor):
             return [t.strip() for t in str(stages_cfg).split(',') if t.strip()]
         return ['ifgram_list', 'generate_ifgram', 'stitch',
                 'multilook', 'filter', 'unwrap']
+
+    @staticmethod
+    def _fullres_source(base: Path, d1: str, d2: str,
+                        processor: str) -> Path:
+        """Path of an existing full-res product: the lazy VRT when TIF absent."""
+        from mintpy.stdproc.utils import naming
+        tif = naming.ifg_path(base, d1, d2, 'fullres', processor)
+        if tif.exists():
+            return tif
+        vrt = naming.ifg_vrt_path(base, d1, d2, 'fullres', processor)
+        return vrt if vrt.exists() else tif
+
+    @classmethod
+    def _stage_input(cls, base: Path, variant: str, d1: str, d2: str,
+                     processor: str) -> Path:
+        """Input path of a uniform stage: the lazy fullres VRT when present."""
+        from mintpy.stdproc.utils import naming
+        if variant == 'fullres':
+            return cls._fullres_source(base, d1, d2, processor)
+        return naming.ifg_path(base, d1, d2, variant, processor)
 
     def _run_ifgram_list(self, dates, out_dir: Path, slc_files=None,
                          bbox_cfg: Optional[Tuple[str, float]] = None) -> Path:
@@ -353,9 +378,10 @@ class BasicExecutor(Slc2ifgExecutor):
             slc_state = resolve_slc_input(str(crop_dir), processor=processor)
 
         # Read-time crop (default): with crop_slc absent, generate_ifgram
-        # reads only the slc2ifg.bbox region of the SLCs — no cropped SLC
-        # files are stored.  isce2 radar SLCs are handled through the standard
-        # merged/geom_reference lookup tables (io.bbox_to_window).
+        # builds only the slc2ifg.bbox window of the lazy fullres VRT — no
+        # cropped SLC files and no fullres.int.tif are written.  isce2 radar
+        # SLCs are handled through the standard merged/geom_reference lookup
+        # tables (io.bbox_to_window).
         bbox_cfg = None
         if 'crop_slc' not in tools:
             wsen = self._opt('slc2ifg.bbox')
@@ -390,8 +416,8 @@ class BasicExecutor(Slc2ifgExecutor):
             if 'generate_ifgram' not in tools:
                 # mid-chain entry: consume existing fullres ifgrams
                 for d1, d2 in pairs:
-                    ifg_sources[(btag, f'{d1}_{d2}')] = naming.ifg_path(
-                        b_out, d1, d2, 'fullres', processor)
+                    ifg_sources[(btag, f'{d1}_{d2}')] = self._fullres_source(
+                        b_out, d1, d2, processor)
                 continue
 
             # parallel generate_ifgram over date pairs
@@ -402,7 +428,7 @@ class BasicExecutor(Slc2ifgExecutor):
                 desc=f'generate_ifgram ({btag})')
             for (d1, d2), ok, msg in results:
                 if ok:
-                    ifg_sources[(btag, f'{d1}_{d2}')] = naming.ifg_path(
+                    ifg_sources[(btag, f'{d1}_{d2}')] = naming.ifg_vrt_path(
                         b_out, d1, d2, 'fullres', processor)
                 else:
                     logger.error("generate_ifgram %s_%s: %s", d1, d2, msg)
@@ -500,8 +526,9 @@ class BasicExecutor(Slc2ifgExecutor):
                 return (d1, d2), False, f"SLC missing for {d1}/{d2}"
             pair_dir = b_out / f'{d1}_{d2}'
             pair_dir.mkdir(parents=True, exist_ok=True)
-            vrt_path = pair_dir / 'fullres.int.vrt'
-            ifg_path = naming.ifg_path(b_out, d1, d2, 'fullres', processor)
+            # the lazy VRT itself is the full-res product (no TIF written)
+            ifg_path = naming.ifg_vrt_path(b_out, d1, d2, 'fullres', processor)
+            vrt_path = ifg_path
 
             # Read-time crop: map the bbox to this pair's SLC pixel window
             window = None
@@ -544,7 +571,7 @@ class BasicExecutor(Slc2ifgExecutor):
         from mintpy.stdproc.utils import naming
         base, out_base, variant, d1, d2, processor = task
         try:
-            in_path = naming.ifg_path(base, d1, d2, variant, processor)
+            in_path = self._stage_input(base, variant, d1, d2, processor)
             out_path = naming.ifg_path(out_base, d1, d2,
                                        naming.next_variant(variant, 'multilook'),
                                        processor)
@@ -562,7 +589,7 @@ class BasicExecutor(Slc2ifgExecutor):
         from mintpy.stdproc.utils import naming
         base, out_base, variant, d1, d2, processor = task
         try:
-            in_path = naming.ifg_path(base, d1, d2, variant, processor)
+            in_path = self._stage_input(base, variant, d1, d2, processor)
             out_path = naming.ifg_path(out_base, d1, d2,
                                        naming.next_variant(variant, 'filter'),
                                        processor)
@@ -585,21 +612,27 @@ class BasicExecutor(Slc2ifgExecutor):
         base, out_base, variant, d1, d2, processor = task
         keep_sigma = self._opt_bool('slc2ifg.generate_coh.keep_sigma', False)
         try:
-            in_path = naming.ifg_path(base, d1, d2, variant, processor)
+            in_path = self._stage_input(base, variant, d1, d2, processor)
             out_path = naming.coh_path(out_base, d1, d2, variant, 'phsig',
                                        processor)
             sig_path = naming.sigma_path(out_base, d1, d2, variant, processor)
             if out_path.exists() and (not keep_sigma or sig_path.exists()):
                 return (d1, d2), True, 'exists'
             ifg, meta = read_complex_image(str(in_path), processor)
-            coh, sigma = estimate_phsig_correlation(
-                ifg,
-                ps_win=self._opt_int('slc2ifg.generate_coh.ps_window_size', 5),
-                grad_win=self._opt_int(
-                    'slc2ifg.generate_coh.ps_gradient_window', 5),
-                nlks=self._ps_nlks(),
-                return_sigma=keep_sigma,
-            )
+            ps_win = self._opt_int('slc2ifg.generate_coh.ps_window_size', 5)
+            grad_win = self._opt_int(
+                'slc2ifg.generate_coh.ps_gradient_window', 5)
+            # estimate_phsig_correlation returns (coh, sigma) only when
+            # return_sigma=True (mirrors the engine's PhsigCohTool)
+            if keep_sigma:
+                coh, sigma = estimate_phsig_correlation(
+                    ifg, ps_win=ps_win, grad_win=grad_win,
+                    nlks=self._ps_nlks(), return_sigma=True)
+            else:
+                coh = estimate_phsig_correlation(
+                    ifg, ps_win=ps_win, grad_win=grad_win,
+                    nlks=self._ps_nlks())
+                sigma = None
             write_coherence_image(str(out_path), coh, meta, processor,
                                   'phase-sigma correlation')
             if keep_sigma:
@@ -611,10 +644,9 @@ class BasicExecutor(Slc2ifgExecutor):
 
     def _stage_unwrap(self, task):
         from mintpy.stdproc.unwrap_ifgram import _unwrap_single
-        from mintpy.stdproc.utils import naming
         base, out_base, variant, d1, d2, processor = task
         try:
-            in_path = naming.ifg_path(base, d1, d2, variant, processor)
+            in_path = self._stage_input(base, variant, d1, d2, processor)
             unw_root = out_base
             unw_root.mkdir(parents=True, exist_ok=True)
 

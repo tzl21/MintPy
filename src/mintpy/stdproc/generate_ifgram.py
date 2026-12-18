@@ -6,10 +6,18 @@
 ############################################################
 """
 Script for generating interferograms from a list of date pairs.
-It creates VRT interferograms and, by default, materialises them into
-actual raster files (GeoTIFF for ISCE3, ENVI for ISCE2).
+
+It creates a lazy GDAL VRT interferogram (``ref * conj(sec)`` computed on
+read) and, when a raster output path is requested, materialises it into an
+actual raster file (GeoTIFF for both processors).
+
+The engine's ``generate_ifgram`` tool uses the VRT itself as the full-resolution
+product: it is built over the source SLCs (windowed to ``slc2ifg.bbox`` when
+set) and read directly by the downstream stage, so no ``fullres.int.tif`` is
+written.
 
 Fixed output structure (see ``utils.naming``):
+    ``output_dir/{date1}_{date2}/fullres.int.vrt``  (lazy full-res product)
     ``output_dir/{date1}_{date2}/fullres.int``      (isce2)
     ``output_dir/{date1}_{date2}/fullres.int.tif``  (isce3)
 
@@ -39,7 +47,7 @@ from osgeo import gdal
 
 from .utils.naming import ifg_path
 from .utils.slc2ifg_utils import is_hdf5_file
-from .utils.vrt_utils import VRTInterferogram
+from .utils.vrt_utils import VRTInterferogram, vrt_matches_window
 
 gdal.UseExceptions()
 
@@ -232,17 +240,27 @@ def _vrt_is_valid(vrt_path: Path) -> bool:
 
 def process_single_pair(pair_info):
     """
-    Worker function that creates a VRT (if needed) and, if not only_vrt,
-    materialises it into a true interferogram file.
+    Worker function that creates a VRT (if needed) and, unless the product is
+    the lazy VRT itself (or ``only_vrt`` is set), materialises it into a true
+    interferogram file.
 
     pair_info is a tuple containing:
         (date_pair_str, date1, date2, slc1_path, slc2_path, vrt_path, ifg_path,
          verify_slc, subdataset, processor, only_vrt, window)
     where ``window`` is the optional read-time crop ``(x0, y0, w, h)`` passed
-    to the materialisation (None = full extent).
+    to the VRT/materialisation (None = full extent).
+
+    When ``ifg_path`` is a ``.vrt`` path, that VRT is the product: it is
+    windowed to ``window`` and no raster file is materialised (the engine's
+    default in-memory full-resolution path).  With a raster ``ifg_path`` the
+    VRT stays full-extent and the window is applied during materialisation, as
+    before.
     """
     (date12, date1, date2, slc1_path, slc2_path, vrt_path, ifg_path,
      verify_slc, subdataset, processor, only_vrt, window) = pair_info
+
+    #: True when the requested product is the lazy VRT itself (engine default)
+    lazy_product = str(ifg_path).lower().endswith('.vrt')
 
     # --- 1. Check SLCs ---
     if slc1_path is None or not slc1_path.exists():
@@ -251,7 +269,16 @@ def process_single_pair(pair_info):
         return (date12, False, "Second SLC file not found")
 
     # --- 2. VRT creation ---
-    if vrt_path.exists() and _vrt_is_valid(vrt_path):
+    vrt_window = window if lazy_product else None
+    reuse_vrt = vrt_path.exists() and _vrt_is_valid(vrt_path)
+    if (reuse_vrt and vrt_window is not None
+            and not vrt_matches_window(vrt_path, slc1_path, vrt_window,
+                                       subdataset)):
+        logger.warning(
+            "Existing VRT does not match the bbox window %s — rebuilding: %s",
+            vrt_window, vrt_path.name)
+        reuse_vrt = False
+    if reuse_vrt:
         logger.debug("VRT already exists: %s", vrt_path.name)
     else:
         if vrt_path.exists():
@@ -272,14 +299,20 @@ def process_single_pair(pair_info):
             }
             if subdataset and (is_hdf5_file(slc1_path) or is_hdf5_file(slc2_path)):
                 vrt_args["subdataset"] = subdataset
+            if vrt_window is not None:
+                vrt_args["window"] = vrt_window
 
             VRTInterferogram(**vrt_args)
             logger.debug("Created VRT: %s", vrt_path.name)
         except Exception as e:
             return (date12, False, f"VRT creation failed: {e}")
 
-    # --- 3. Materialisation (if not only_vrt) ---
-    if not only_vrt:
+    # --- 3. Materialisation (unless the product is the lazy VRT / only_vrt) ---
+    if lazy_product or only_vrt:
+        if not vrt_path.exists():
+            return (date12, False, f"VRT was not created: {vrt_path.name}")
+        return (date12, True, f"VRT created: {vrt_path.name}")
+    else:
         if ifg_path.exists() and ifg_path.stat().st_size > 0:
             logger.debug("Interferogram already exists: %s", ifg_path.name)
             return (date12, True, f"Interferogram already exists: {ifg_path.name}")
@@ -296,8 +329,6 @@ def process_single_pair(pair_info):
             return (date12, True, f"Created interferogram: {ifg_path.name}")
         else:
             return (date12, False, "Failed to materialise interferogram from VRT")
-    else:
-        return (date12, True, f"VRT created: {vrt_path.name}")
 
 
 # ------------------------------------------------------------------------
@@ -342,8 +373,9 @@ def generate_ifgram(pairs_file, slc_dir_patterns, output_dir, processor,
     None.
 
     ``bbox`` is an optional WSEN ``(west, south, east, north)`` read-time
-    crop (EPSG:4326, degrees): when set, each interferogram is materialised
-    only over that region of the SLCs (see ``bbox_to_window``), so no
+    crop (EPSG:4326, degrees): when set, each interferogram is built only
+    over that region of the SLCs (see ``bbox_to_window``): the lazy VRT is
+    windowed to it, and a materialised raster only reads/writes it — so no
     intermediate cropped SLC files are needed.  ``None`` = full extent.
     """
     if verbose:

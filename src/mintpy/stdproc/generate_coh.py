@@ -337,9 +337,9 @@ def read_complex_image(filename: str, processor: str,
     """
     ext = Path(filename).suffix.lower()
     if processor == 'isce2':
-        expected = ['.slc', '.int', '.rdr', '.full', '.tif', '.tiff']
+        expected = ['.slc', '.int', '.rdr', '.full', '.vrt', '.tif', '.tiff']
     else:
-        expected = ['.tif', '.tiff', '.h5', '.hdf5']
+        expected = ['.tif', '.tiff', '.vrt', '.h5', '.hdf5']
     if ext not in expected:
         logger.warning("Processor '%s' expects %s, but got '%s'",
                        processor, expected, ext)

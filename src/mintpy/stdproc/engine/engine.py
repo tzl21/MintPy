@@ -24,6 +24,10 @@ Notes
 - Complex coherence is an *optional* tool (default off); when enabled it is
   only produced for the ``fullres`` variant and never consumed downstream.
 - Single-burst mode skips the stitch/copy step entirely (more efficient).
+- The full-resolution interferogram is a lazy, bbox-windowed GDAL VRT
+  (``fullres.int.vrt``, pixels computed on read): single-burst runs never
+  write a ``fullres.int.tif``.  In multi-burst mode the per-burst VRTs feed
+  ``stitch``, which writes the merged ``stitched/{date_pair}/fullres.int.tif``.
 """
 
 from __future__ import annotations
@@ -824,13 +828,18 @@ class Engine:
         """Build the per-pair generate_ifgram node.
 
         ``read_crop`` enables the read-time crop: the slc2ifg.bbox params are
-        kept so the tool materialises only the bbox region of the SLCs.  When
-        False (crop_slc stage active) the SLCs are already cropped and the
-        bbox params are dropped to avoid double windowing.
+        kept so the tool builds the lazy VRT only over the bbox window of the
+        SLCs (no cropped SLCs / fullres .int.tif written).  When False
+        (crop_slc stage active) the SLCs are already cropped and the bbox
+        params are dropped to avoid double windowing.
+
+        The ``ifg`` output port is the lazy VRT itself; the downstream uniform
+        stage reads it via GDAL (or consumes the stitched ``.int.tif`` in
+        multi-burst mode).
         """
         tool = get_tool('generate_ifgram')
         pair_out = out_dir / f"{d1}_{d2}"
-        ifg_path = naming.ifg_path(out_dir, d1, d2, 'fullres', self.processor)
+        ifg_path = naming.ifg_vrt_path(out_dir, d1, d2, 'fullres', self.processor)
         params = self._tool_params('generate_ifgram')
         if not read_crop:
             params.pop('bbox', None)
@@ -915,6 +924,8 @@ class Engine:
                             "product will be PARTIAL (per-burst date sets "
                             "differ)", dp, ','.join(str(b) for b in missing))
                     src_keys = [ifg_nodes[(b, dp)] for b in burst_keys if (b, dp) in ifg_nodes]
+                    # per-burst products are lazy fullres VRTs; stitch reads
+                    # them via GDAL and writes the materialised stitched TIF
                     src_paths = [g.nodes[k].ctx.outputs['ifg'] for k in src_keys]
                 out_path = self.stitched_dir / dp / f"fullres{ftype}"
                 ctx = ToolContext(
@@ -949,7 +960,9 @@ class Engine:
             variant and the first stage has no upstream node — its input file
             ``{base_dir}/{d1}_{d2}/{entry_variant}.int[.tif]`` is expected to
             already exist.  ``None`` = the standard full pipeline (the first
-            stage consumes the generate_ifgram/stitch node output).
+            stage consumes the actual output of the generate_ifgram node — the
+            lazy fullres VRT — or the stitched ``fullres.int.tif`` in
+            multi-burst mode).
         pairs : list of (date1, date2) or None
             Explicit pair list (used by mid-chain entry when the input tree
             has no ``ifgram_list.txt``).
@@ -975,18 +988,21 @@ class Engine:
             # --- current ifg source (variant, stage base dir, node key) ---
             cur_variant = entry_variant if entry_variant is not None else 'fullres'
             cur_base = base_dir
-            cur_path = naming.ifg_path(base_dir, d1, d2, cur_variant,
-                                       self.processor)
             if entry_variant is not None:
                 # mid-chain entry: no upstream node — the file already exists
                 cur_node = None
+                cur_path = naming.ifg_path(base_dir, d1, d2, cur_variant,
+                                           self.processor)
             else:
                 # source node: stitch node (multi-burst) or generate_ifgram node
                 st_key = f"stitch#{dp}#{ext.lstrip('.').replace('.', '_')}"
                 if st_key in g.nodes:
                     cur_node = st_key
+                    cur_path = g.nodes[st_key].ctx.outputs['stitched']
                 elif f"generate_ifgram#single#{dp}" in g.nodes:
                     cur_node = f"generate_ifgram#single#{dp}"
+                    # single-burst full-resolution product is the lazy VRT
+                    cur_path = g.nodes[cur_node].ctx.outputs['ifg']
                 else:
                     raise ValueError(f"No source node found for date pair {dp}")
 

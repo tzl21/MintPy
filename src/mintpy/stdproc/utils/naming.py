@@ -29,6 +29,12 @@ where ``date_pair`` = ``{date1}_{date2}`` and the interferogram variant
     mli       — multilooked only
     filt      — filtered only
     filt_mli  — multilooked + filtered
+
+The full-resolution product of the single-burst engine chain is a lazy
+``{variant}.int.vrt`` (see :func:`ifg_vrt_path`): it is windowed to
+``slc2ifg.bbox`` when set and its pixels are computed on read, so no
+full-resolution ``{variant}.int.tif`` is written.  ``stitch`` still writes a
+materialised ``fullres.int.tif`` for multi-burst runs.
 """
 
 from __future__ import annotations
@@ -193,6 +199,25 @@ def ifg_path(
     return date_pair_dir(output_dir, date1, date2) / f"{variant}{int_ext(processor)}"
 
 
+def ifg_vrt_path(
+    output_dir: Union[str, Path],
+    date1: str,
+    date2: str,
+    variant: str = "fullres",
+    processor: str = "isce3",
+) -> Path:
+    """Path of the lazy interferogram VRT ``{date_pair}/{variant}.int.vrt``.
+
+    ``generate_ifgram`` writes this VRT directly over the SLCs — windowed to
+    ``slc2ifg.bbox`` when set — and the pixels are computed on read by GDAL's
+    ``VRTDerivedRasterBand``; no full-resolution ``.int.tif`` is materialised
+    in the single-burst engine path.
+    """
+    if not is_valid_variant(variant):
+        raise ValueError(f"Invalid variant '{variant}', expected one of {IFG_VARIANTS}")
+    return date_pair_dir(output_dir, date1, date2) / f"{variant}.int.vrt"
+
+
 def unw_path(
     output_dir: Union[str, Path],
     date1: str,
@@ -277,13 +302,16 @@ def atm_path(
 def strip_product_extensions(name: str, processor: str) -> str:
     """Remove known product extensions from a filename, returning the variant.
 
-    ``fullres.int.tif`` -> ``fullres``; ``mli.phsig.coh`` -> ``mli``
-    (the ``.cpx``/``.phsig`` coherence infix is also removed).
+    ``fullres.int.tif`` / ``fullres.int.vrt`` -> ``fullres``;
+    ``mli.phsig.coh`` -> ``mli`` (the ``.cpx``/``.phsig`` coherence infix is
+    also removed).
     """
     stem = name
-    # Remove the trailing GeoTIFF extension (all processors write .tif)
-    if stem.endswith(".tif"):
-        stem = stem[:-4]
+    # Remove the trailing container extension (GeoTIFF or lazy VRT)
+    for trailing in (".tif", ".vrt"):
+        if stem.endswith(trailing):
+            stem = stem[: -len(trailing)]
+            break
     # Remove product extension (check .unw.conncomp before .unw/.conncomp)
     for prod_ext in (".unw.conncomp", ".conncomp", ".int", ".unw", ".coh", ".sigma"):
         if stem.endswith(prod_ext):
