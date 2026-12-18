@@ -919,6 +919,44 @@ def build_vrt_from_h5(
     return extracted
 
 
+def _interval_overlap(a_lo: float, a_hi: float, b_lo: float, b_hi: float) -> float:
+    """Length of the intersection of two 1-D intervals (0 when disjoint)."""
+    lo = max(min(a_lo, a_hi), min(b_lo, b_hi))
+    hi = min(max(a_lo, a_hi), max(b_lo, b_hi))
+    return max(0.0, hi - lo)
+
+
+def _static_layers_extent(geom_dir, burst_ids):
+    """Return the (xmin, xmax, ymin, ymax) extent of the static-layer inputs.
+
+    Uses the HDF5 ``x_coordinates`` / ``y_coordinates`` arrays (pixel centres),
+    i.e. the actual static-layer coverage rather than the half-pixel expanded
+    raster footprint.  Returns None when no coordinate arrays can be read.
+    """
+    xmin = xmax = ymin = ymax = None
+    for burst_id in burst_ids:
+        burst_path = Path(geom_dir) / burst_id
+        for h5_file in sorted(burst_path.glob('static_layers*.h5')):
+            try:
+                with h5py.File(h5_file, 'r') as h5f:
+                    x_coords = np.asarray(h5f['/data/x_coordinates'][:], dtype=float)
+                    y_coords = np.asarray(h5f['/data/y_coordinates'][:], dtype=float)
+            except (OSError, KeyError) as e:
+                print(f'WARNING: could not read coordinates from {h5_file}: {e}')
+                continue
+            if x_coords.size == 0 or y_coords.size == 0:
+                continue
+            xlo, xhi = float(x_coords.min()), float(x_coords.max())
+            ylo, yhi = float(y_coords.min()), float(y_coords.max())
+            xmin = xlo if xmin is None else min(xmin, xlo)
+            xmax = xhi if xmax is None else max(xmax, xhi)
+            ymin = ylo if ymin is None else min(ymin, ylo)
+            ymax = yhi if ymax is None else max(ymax, yhi)
+    if xmin is None or ymin is None:
+        return None
+    return xmin, xmax, ymin, ymax
+
+
 def merge_geometry_files(
     burst_ids: List[str],
     geom_dir: Path,
@@ -1013,10 +1051,44 @@ def merge_geometry_files(
             ymax = gt[3]
             xmax = xmin + gt[1] * ds.RasterXSize
             ymin = ymax + gt[5] * ds.RasterYSize
-            bounds = (xmin, ymin, xmax, ymax)
             xres, yres = abs(gt[1]), abs(gt[5])
             expected_size = (ds.RasterXSize, ds.RasterYSize)
+            height = ds.RasterYSize
             ds = None
+
+            # Defensive fallback for north-up products carrying a wrong-sign
+            # (+Y_STEP) geotransform, e.g. interferograms generated before the
+            # crop_slc Y_STEP fix.  Such a grid sits one image height too far
+            # north and its raw bounds then miss the static layers entirely.
+            # Flip the sign only when the raw y-bounds do not overlap the
+            # static-layer y-extent AND the flipped north-up bounds do overlap
+            # it (and x overlaps too).  Normal north-up and genuinely south-up
+            # grids are left untouched.
+            if gt[5] > 0:
+                src_extent = _static_layers_extent(geom_dir, burst_ids)
+                if src_extent is not None:
+                    src_xmin, src_xmax, src_ymin, src_ymax = src_extent
+                    raw_y_overlap = _interval_overlap(ymin, ymax, src_ymin, src_ymax)
+                    x_overlap = _interval_overlap(xmin, xmax, src_xmin, src_xmax)
+                    flip_ymin = ymax - gt[5] * height
+                    flip_ymax = ymax
+                    flip_y_overlap = _interval_overlap(
+                        flip_ymin, flip_ymax, src_ymin, src_ymax)
+                    if x_overlap > 0 and raw_y_overlap <= 0 and flip_y_overlap > 0:
+                        print(
+                            'WARNING: reference interferogram has a south-up '
+                            f'(+Y_STEP={gt[5]}) geotransform whose raw y-bounds '
+                            f'[{min(ymin, ymax):.1f}, {max(ymin, ymax):.1f}] do not '
+                            f'overlap the static-layer y-extent '
+                            f'[{src_ymin:.1f}, {src_ymax:.1f}]; interpreting it as '
+                            f'north-up (Y_STEP={-gt[5]}) with y-bounds '
+                            f'[{flip_ymin:.1f}, {flip_ymax:.1f}] which overlap. '
+                            'Regenerate the interferogram products with the fixed '
+                            'geotransform or pass a north-up reference.'
+                        )
+                        ymin, ymax = flip_ymin, flip_ymax
+
+            bounds = (xmin, ymin, xmax, ymax)
 
         # Merge each geometry type using gdal.Warp (python API, streams block-wise)
         for gtype, file_list in geometry_files.items():
