@@ -193,3 +193,102 @@ def test_crop_dry_run_writes_nothing(tmp_path):
                    pattern='*.slc.tif', dry_run=True)
     assert ret == 0
     assert not (out_dir / '20200101.slc.tif').exists()
+
+
+def _write_cf_h5(path, x_coords, y_coords, data, epsg):
+    """OPERA-style CSLC-like HDF5 with CF x/y coordinates and a VV dataset."""
+    import h5py
+    path = str(path)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with h5py.File(path, 'w') as f:
+        grp = f.create_group('data')
+        grp.create_dataset('x_coordinates', data=np.asarray(x_coords, dtype=np.float64))
+        grp.create_dataset('y_coordinates', data=np.asarray(y_coords, dtype=np.float64))
+        proj = grp.create_dataset('projection', data=np.int32(0))
+        proj.attrs['epsg_code'] = np.int64(epsg)
+        grp.create_dataset('VV', data=np.asarray(data, dtype=np.complex64))
+    return path
+
+
+def _utm_bbox_lonlat(epsg, xmin, ymin, xmax, ymax, pad=0.002):
+    """WSEN lon/lat bbox covering a UTM rectangle (with a small pad)."""
+    src = osr.SpatialReference()
+    src.ImportFromEPSG(int(epsg))
+    dst = osr.SpatialReference()
+    dst.ImportFromEPSG(4326)
+    src.SetAxisMappingStrategy(osr.OAMS_TRADITIONAL_GIS_ORDER)
+    dst.SetAxisMappingStrategy(osr.OAMS_TRADITIONAL_GIS_ORDER)
+    transform = osr.CoordinateTransformation(src, dst)
+    pts = [transform.TransformPoint(x, y) for x, y in
+           ((xmin, ymin), (xmax, ymin), (xmax, ymax), (xmin, ymax))]
+    lons = [p[0] for p in pts]
+    lats = [p[1] for p in pts]
+    return (min(lons) - pad, min(lats) - pad, max(lons) + pad, max(lats) + pad)
+
+
+def test_crop_geocoded_hdf5_descending_y_is_north_up(tmp_path):
+    """Descending y_coordinates must produce a north-up raster (negative Y_STEP)."""
+    from mintpy.stdproc.crop_slc import crop_geocoded
+
+    rows, cols = 10, 12
+    x_coords = -120.0 + 0.01 * np.arange(cols)
+    y_coords = 40.0 - 0.01 * np.arange(rows)          # descending (north-up)
+    data = (np.arange(rows * cols).reshape(rows, cols) + 1j).astype(np.complex64)
+    src = _write_cf_h5(tmp_path / '20200101.h5', x_coords, y_coords, data, 4326)
+
+    out = tmp_path / 'cropped.slc.tif'
+    # rows 2..6, cols 3..8 -> 1-px margin -> rows 1..8, cols 2..10
+    wsen = (-119.97, 39.94, -119.92, 39.98)
+    assert crop_geocoded(src, out, wsen) is True
+
+    ds = gdal.Open(str(out))
+    gt = ds.GetGeoTransform()
+    out_data = ds.GetRasterBand(1).ReadAsArray()
+    ds = None
+
+    # The CF/NETCDF source geotransform uses pixel corners; the cropped grid
+    # must equal the source grid restricted to window rows 1..8 / cols 2..10.
+    src_x_step = x_coords[1] - x_coords[0]
+    src_y_step = y_coords[1] - y_coords[0]
+    src_gt = (x_coords[0] - 0.5 * src_x_step, src_x_step, 0.0,
+              y_coords[0] - 0.5 * src_y_step, 0.0, src_y_step)
+    win_gt = (src_gt[0] + 2 * src_gt[1], src_gt[1], 0.0,
+              src_gt[3] + 1 * src_gt[5], 0.0, src_gt[5])
+    assert gt == pytest.approx(win_gt, abs=1e-9)
+    assert gt == pytest.approx((-119.985, 0.01, 0.0, 39.995, 0.0, -0.01), abs=1e-9)
+    assert out_data.shape == (7, 8)
+    assert np.allclose(out_data, data[1:8, 2:10])
+    # north-up: bottom edge is south of top edge
+    assert gt[3] + gt[5] * out_data.shape[0] < gt[3]
+
+
+def test_crop_geocoded_hdf5_ascending_y_keeps_south_up(tmp_path):
+    """Ascending y_coordinates keep the legacy +Y_STEP (row order preserved)."""
+    from mintpy.stdproc.crop_slc import crop_geocoded
+
+    rows, cols = 10, 12
+    epsg = 32605
+    x_coords = 258530.0 + 5.0 * np.arange(cols)
+    y_coords = 2149900.0 + 10.0 * np.arange(rows)     # ascending (south-up)
+    data = (np.arange(rows * cols).reshape(rows, cols) + 1j).astype(np.complex64)
+    src = _write_cf_h5(tmp_path / '20200102.h5', x_coords, y_coords, data, epsg)
+
+    wsen = _utm_bbox_lonlat(epsg, x_coords[0], y_coords[0], x_coords[-1], y_coords[-1])
+    out = tmp_path / 'cropped.slc.tif'
+    assert crop_geocoded(src, out, wsen) is True
+
+    ds = gdal.Open(str(out))
+    gt = ds.GetGeoTransform()
+    out_data = ds.GetRasterBand(1).ReadAsArray()
+    ds = None
+
+    # full-extent window: corner-based source GT (south-up for ascending y)
+    src_x_step = x_coords[1] - x_coords[0]
+    src_y_step = y_coords[1] - y_coords[0]
+    src_gt = (x_coords[0] - 0.5 * src_x_step, src_x_step, 0.0,
+              y_coords[0] - 0.5 * src_y_step, 0.0, src_y_step)
+    assert gt == pytest.approx(src_gt, abs=1e-6)
+    assert gt == pytest.approx((x_coords[0] - 2.5, 5.0, 0.0, y_coords[0] - 5.0, 0.0, 10.0), abs=1e-6)
+    assert gt[5] > 0          # south-up preserved for ascending y
+    assert out_data.shape == (rows, cols)
+    assert np.allclose(out_data, data)
